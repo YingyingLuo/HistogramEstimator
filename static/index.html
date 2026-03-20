@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Histogram Density Estimator</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: sans-serif;
+      font-size: 14px;
+      background: white;
+      color: black;
+      padding: 24px;
+    }
+    h1 { font-size: 18px; font-weight: bold; margin-bottom: 24px; }
+    .main-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
+    .section-title { font-weight: bold; margin-bottom: 12px; }
+    .controls-row { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+    select, input[type="number"] {
+      font-family: sans-serif; font-size: 14px; padding: 5px 8px;
+      border: 1px solid black; background: white; color: black;
+    }
+    button {
+      font-family: sans-serif; font-size: 14px; padding: 5px 14px;
+      border: 1px solid black; background: white; color: black; cursor: pointer;
+    }
+    button:hover { background: #f0f0f0; }
+    button:active { background: #e0e0e0; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .chart-area {
+      border: 1px solid #ccc; padding: 12px; min-height: 200px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .chart-area canvas { display: block; width: 100% !important; }
+    .placeholder { color: #888; font-size: 13px; }
+    .stats { margin-top: 8px; font-size: 12px; color: #444; display: flex; gap: 14px; flex-wrap: wrap; }
+    .error { color: red; font-size: 13px; margin-top: 6px; }
+    label { font-size: 13px; }
+  </style>
+</head>
+<body>
+
+<h1>Histogram Density Estimator</h1>
+
+<div class="main-grid">
+  <div>
+    <div class="section-title">Data Generation</div>
+    <div class="controls-row">
+      <select id="dist-select">
+        <option value="normal">Normal</option>
+        <option value="uniform">Uniform</option>
+        <option value="bimodal">Bimodal Normal</option>
+        <option value="poisson">Poisson</option>
+        <option value="exponential">Exponential</option>
+      </select>
+      <button id="btn-generate">Generate</button>
+    </div>
+    <div class="chart-area" id="beeswarm-area">
+      <div class="placeholder">Choose a distribution and click Generate.</div>
+    </div>
+    <div class="stats" id="data-stats" style="display:none">
+      <span>n = <strong id="stat-n"></strong></span>
+      <span>min = <strong id="stat-min"></strong></span>
+      <span>max = <strong id="stat-max"></strong></span>
+      <span>mean = <strong id="stat-mean"></strong></span>
+      <span>sd = <strong id="stat-sd"></strong></span>
+    </div>
+  </div>
+
+  <div>
+    <div class="section-title">Density Estimation</div>
+    <div class="controls-row">
+      <label for="bin-size">Bin width h:</label>
+      <input type="number" id="bin-size" value="0.5" step="0.05" min="0.001" style="width:90px" />
+      <button id="btn-estimate" disabled>Estimate</button>
+    </div>
+    <div class="error" id="est-error"></div>
+    <div class="chart-area" id="histogram-area">
+      <div class="placeholder">Generate data first, then click Estimate.</div>
+    </div>
+    <div class="stats" id="hist-stats" style="display:none">
+      <span>bins = <strong id="stat-bins"></strong></span>
+      <span>h = <strong id="stat-h"></strong></span>
+    </div>
+  </div>
+</div>
+
+<script>
+  let currentData = null;
+  let swarmChart = null;
+  let histChart = null;
+
+  const btnGenerate = document.getElementById('btn-generate');
+  const btnEstimate = document.getElementById('btn-estimate');
+  const binSizeInput = document.getElementById('bin-size');
+  const estError = document.getElementById('est-error');
+
+  function fmt(n, d=3) { return Number(n).toFixed(d); }
+
+  function drawSwarm(swarmPts, data) {
+    const area = document.getElementById('beeswarm-area');
+    if (swarmChart) { swarmChart.destroy(); swarmChart = null; }
+    area.innerHTML = '<canvas id="swarm-canvas"></canvas>';
+
+    const xs = swarmPts.map(p => p.x);
+    const ys = swarmPts.map(p => p.y);
+    const xmin = Math.min(...xs), xmax = Math.max(...xs);
+    const span = xmax - xmin || 1;
+    const pad = span * 0.04;
+    const ymin = Math.min(...ys);
+    const rugY = ymin - 0.5;
+    const rugPts = data.map(v => ({ x: v, y: rugY }));
+    const radius = Math.max(1.5, Math.min(4, 250 / data.length));
+
+    const ctx = document.getElementById('swarm-canvas').getContext('2d');
+    swarmChart = new Chart(ctx, {
+      type: 'scatter',
+      data: {
+        datasets: [
+          {
+            label: 'data',
+            data: swarmPts,
+            pointRadius: radius,
+            pointBackgroundColor: 'steelblue',
+            pointBorderWidth: 0,
+          },
+          {
+            label: 'rug',
+            data: rugPts,
+            pointStyle: 'line',
+            pointRadius: 5,
+            pointRotation: 90,
+            pointBorderColor: '#333',
+            pointBorderWidth: 1,
+            pointBackgroundColor: 'transparent',
+          }
+        ]
+      },
+      options: {
+        animation: false,
+        responsive: true,
+        maintainAspectRatio: true,
+        aspectRatio: 3.5,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: ctx => ctx.datasetIndex === 0 ? `x = ${fmt(ctx.raw.x)}` : null
+            },
+            filter: item => item.datasetIndex === 0
+          }
+        },
+        scales: {
+          x: {
+            type: 'linear',
+            min: xmin - pad,
+            max: xmax + pad,
+            title: { display: true, text: 'value', color: '#333', font: { size: 12 } },
+            ticks: { color: '#333', maxTicksLimit: 8, font: { size: 11 } },
+            grid: { color: '#e8e8e8' }
+          },
+          y: { display: false, grid: { display: false } }
+        }
+      }
+    });
+  }
+
+  function drawHistogram(result) {
+    const area = document.getElementById('histogram-area');
+    if (histChart) { histChart.destroy(); histChart = null; }
+    area.innerHTML = '<canvas id="hist-canvas"></canvas>';
+
+    const { bin_centers, density, bin_size } = result;
+    const ctx = document.getElementById('hist-canvas').getContext('2d');
+    histChart = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: bin_centers.map(c => fmt(c, 3)),
+        datasets: [{
+          label: 'density',
+          data: density,
+          backgroundColor: 'steelblue',
+          borderColor: 'steelblue',
+          borderWidth: 0.5,
+          barPercentage: 1.0,
+          categoryPercentage: 1.0,
+        }]
+      },
+      options: {
+        animation: false,
+        responsive: true,
+        maintainAspectRatio: true,
+        aspectRatio: 2.0,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              title: items => `x = ${items[0].label}`,
+              label: item => `density = ${fmt(item.raw, 5)}`
+            }
+          }
+        },
+        scales: {
+          x: {
+            title: { display: true, text: 'value', color: '#333', font: { size: 12 } },
+            ticks: { color: '#333', maxTicksLimit: 10, maxRotation: 45, font: { size: 11 } },
+            grid: { color: '#e8e8e8' }
+          },
+          y: {
+            title: { display: true, text: 'density', color: '#333', font: { size: 12 } },
+            ticks: { color: '#333', font: { size: 11 } },
+            grid: { color: '#e8e8e8' },
+            beginAtZero: true
+          }
+        }
+      }
+    });
+
+    document.getElementById('hist-stats').style.display = 'flex';
+    document.getElementById('stat-bins').textContent = bin_centers.length;
+    document.getElementById('stat-h').textContent = fmt(bin_size, 4);
+  }
+
+  btnGenerate.addEventListener('click', async () => {
+    btnGenerate.disabled = true;
+    btnGenerate.textContent = 'Generating…';
+    try {
+      const res = await fetch('/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ distribution: document.getElementById('dist-select').value })
+      });
+      const json = await res.json();
+      currentData = json.data;
+      drawSwarm(json.swarm, currentData);
+
+      const arr = currentData, n = arr.length;
+      const mean = arr.reduce((a,b) => a+b, 0) / n;
+      const sd = Math.sqrt(arr.reduce((a,b) => a+(b-mean)**2, 0) / n);
+      document.getElementById('data-stats').style.display = 'flex';
+      document.getElementById('stat-n').textContent = n;
+      document.getElementById('stat-min').textContent = fmt(Math.min(...arr));
+      document.getElementById('stat-max').textContent = fmt(Math.max(...arr));
+      document.getElementById('stat-mean').textContent = fmt(mean);
+      document.getElementById('stat-sd').textContent = fmt(sd);
+
+      const span = Math.max(...arr) - Math.min(...arr);
+      const h = +(span / Math.ceil(Math.log2(n) + 1)).toFixed(3);
+      binSizeInput.value = h > 0 ? h : 0.5;
+
+      btnEstimate.disabled = false;
+      estError.textContent = '';
+      if (histChart) { histChart.destroy(); histChart = null; }
+      document.getElementById('histogram-area').innerHTML =
+        '<div class="placeholder">Enter a bin width h and click Estimate.</div>';
+      document.getElementById('hist-stats').style.display = 'none';
+
+    } catch(e) {
+      alert('Error: ' + e.message);
+    } finally {
+      btnGenerate.disabled = false;
+      btnGenerate.textContent = 'Generate';
+    }
+  });
+
+  btnEstimate.addEventListener('click', async () => {
+    if (!currentData) return;
+    const h = parseFloat(binSizeInput.value);
+    estError.textContent = '';
+    if (isNaN(h) || h <= 0) { estError.textContent = 'Please enter a positive bin width.'; return; }
+    btnEstimate.disabled = true;
+    btnEstimate.textContent = 'Estimating…';
+    try {
+      const res = await fetch('/estimate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: currentData, bin_size: h })
+      });
+      const json = await res.json();
+      if (json.error) { estError.textContent = json.error; return; }
+      drawHistogram(json);
+    } catch(e) {
+      estError.textContent = 'Error: ' + e.message;
+    } finally {
+      btnEstimate.disabled = false;
+      btnEstimate.textContent = 'Estimate';
+    }
+  });
+</script>
+</body>
+</html>
